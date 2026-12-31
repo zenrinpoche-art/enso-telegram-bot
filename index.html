@@ -18,6 +18,7 @@ button:disabled{opacity:.35}
 input[type=range]{width:110px}
 dialog{background:var(--card);color:var(--fg);border:0;border-radius:18px;padding:18px;width:min(92vw,560px);max-height:80%}
 dialog::backdrop{background:#0008}
+dialog p{margin:24px 8px 8px;text-align:center;font-size:18px;line-height:1.45}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin:12px 0}
 #grid canvas{width:100%;border-radius:8px;display:block}
 #grid button{padding:4px 10px;background:none;width:100%}
@@ -25,7 +26,7 @@ dialog::backdrop{background:#0008}
 </style></head><body>
 <nav>
 <button id="new"></button><button id="undo">↶</button><button id="redo">↷</button>
-<button id="play"></button><button id="think"></button><button id="save"></button><button id="gal"></button><button id="png">⤓ На устройство</button><button id="lang"></button>
+<button id="play"></button><button id="think"></button><button id="save"></button><button id="gal"></button><button id="png">⤓ На устройство</button><button id="share">↗ Поделиться</button><button id="lang"></button>
 </nav>
 <div id="stage"><canvas id="c"></canvas></div>
 <nav><select id="brush"></select><select id="paper"></select><input id="size" type="range" min="20" max="110" value="60"></nav>
@@ -33,9 +34,9 @@ dialog::backdrop{background:#0008}
 <dialog id="dlg"><div id="body"></div><button id="close"></button></dialog>
 <script>
 const $=id=>document.getElementById(id);
-const T={ru:{new:'Новый',play:'▶ Повтор',think:'Толкование',save:'Сохранить',gal:'Работы',close:'Закрыть',saved:'Сохранено',fail:'Не удалось сохранить: нет места или память браузера закрыта',empty:'Работ пока нет',del:'Удалить',sure:'Точно удалить?',draw:'Сначала нарисуйте круг',brush:['Тушь','Сухая кисть','Тонкая'],paper:['Васи','Белая','Ночь'],
+const T={ru:{new:'Новый',play:'▶ Повтор',think:'Толкование',save:'Сохранить',gal:'Работы',share:'↗ Поделиться',close:'Закрыть',saved:'Сохранено',fail:'Не удалось сохранить: нет места или память браузера закрыта',empty:'Работ пока нет',del:'Удалить',sure:'Точно удалить?',draw:'Сначала нарисуйте круг',brush:['Тушь','Сухая кисть','Тонкая'],paper:['Васи','Белая','Ночь'],
 closed:'Круг почти замкнулся.',open:'Круг остался открытым.',arc:'Линия осталась дугой.',time:s=>`Движение длилось ${s} с.`,pause:n=>`Остановок по пути: ${n}.`,steady:'Скорость была ровной.',varied:'Скорость заметно менялась.',ask:'Что вы замечали, пока вели линию?'},
-en:{new:'New',play:'▶ Replay',think:'Reflect',save:'Save',gal:'Works',close:'Close',saved:'Saved',fail:'Could not save: browser storage is full or blocked',empty:'No works yet',del:'Delete',sure:'Really delete?',draw:'Draw a circle first',brush:['Sumi ink','Dry brush','Fine'],paper:['Washi','White','Night'],
+en:{new:'New',play:'▶ Replay',think:'Reflect',save:'Save',gal:'Works',share:'↗ Share',close:'Close',saved:'Saved',fail:'Could not save: browser storage is full or blocked',empty:'No works yet',del:'Delete',sure:'Really delete?',draw:'Draw a circle first',brush:['Sumi ink','Dry brush','Fine'],paper:['Washi','White','Night'],
 closed:'The circle nearly closed.',open:'The circle stayed open.',arc:'The line stayed an arc.',time:s=>`The movement lasted ${s} s.`,pause:n=>`Pauses on the way: ${n}.`,steady:'Your speed was steady.',varied:'Your speed changed noticeably.',ask:'What did you notice while drawing?'}};
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch{say(t.fail);return false}};
@@ -145,25 +146,20 @@ function reading(){
   const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys),size=Math.max(x1-x0,y1-y0);
   const p=S.reduce((a,b)=>length(b.p)>length(a.p)?b:a).p,A=p[0],B=p[p.length-1];
   const gap=dist(A,B)/(Math.hypot(x1-x0,y1-y0)||1),sec=p[p.length-1][2]/1000;
-  const pick=a=>a[Math.floor(hash(S[0].seed+a[0].length)*a.length)];
-  const out=[];
-  if(gap<.1)out.push('Замкнул наглухо. Всё схвачено, всё под контролем, муха не пролетит. А выдыхать куда будешь?');
-  else if(gap<.45){
+  if(gap<.1)return 'Замкнул наглухо — всё схвачено, но попробуй выдохнуть.';
+  if(gap<.45){
     const dx=(A[0]+B[0])/2-(x0+x1)/2,dy=(A[1]+B[1])/2-(y0+y1)/2;
     const side=Math.abs(dx)>Math.abs(dy)?(dx>0?'r':'l'):(dy>0?'b':'t');
-    out.push('Дверь оставлена открытой. '+{t:'Сверху: голова ещё проветривается, и слава богу.',b:'Снизу: дно у ведра выбито, носить в нём больше нечего.',l:'Слева: что-то из вчерашнего ты так и не дожевал. Выплюнь.',r:'Справа: тебя уже тянет в следующий момент. Куда разогнался?'}[side]);
-  }else out.push('Это не круг. И отлично, блин: никто не обязан быть круглым. Дуга честнее натянутой улыбки.');
-  if(sec<1.2)out.push('Рука рванула раньше, чем ум успел нагадить комментариями. Вот это КАЦ!');
-  else if(sec>5)out.push('Ты вылизывал каждый сантиметр. Кому сдаём работу? Начальника тут нет.');
-  else out.push('Шёл без спешки и без залипания. Просто рисовал, когда рисовал.');
-  if(S.length>1)out.push('Подходов несколько: первый круг не понравился «тебе». Найди этого критика и покажи мне его. Ну? Где он, хрен такой?');
-  if(size<400)out.push('Круг жмётся, будто просит прощения за занятое место. Места до чёрта, бери.');
-  else if(size>780)out.push('Размахнулся на весь лист. Щедро. Только не влюбись в свой размах.');
-  out.push(pick(['Кван Ум: что это? Если лезет умный ответ, это уже мимо. Только не знаю. Иди прямо.','В духе Сюнрю Судзуки: ум начинающего не знает, как «надо». Следующий круг рисуй так, будто кисть видишь впервые.','В духе Д. Т. Судзуки: пока ты смотришь на свой круг со стороны, вас двое. Дзен начинается, когда некому смотреть.']));
-  out.push(pick(['Коан на дорогу: кто это нарисовал?','Задание: вымой одну чашку. Только чашку.','Положи всё это. Что осталось?','Ты уже поел? Тогда вымой миску.']));
-  return out;
+    return {t:'Дверь наверху: дай голове проветриться.',b:'Дверь снизу: отпусти тяжесть, которую нёс зря.',l:'Разрыв слева: вчерашнее уже не требует твоего ответа.',r:'Разрыв справа: следующий момент уже ждёт тебя.'}[side];
+  }
+  if(sec<1.2)return 'Рука сказала это раньше, чем успел заговорить ум.';
+  if(sec>5)return 'Ты вылизывал линию — кому теперь сдавать работу без начальника?';
+  if(S.length>1)return 'Несколько кругов — критик нашёлся; спроси его, почему он молчит.';
+  if(size<400)return 'Кругу тесно: места на листе впрямь до чёрта.';
+  if(size>780)return 'Размах щедрый — не влюбись только в собственную ширину.';
+  return 'Круг остался дугой, и это честнее натянутой улыбки.';
 }
-$('think').onclick=idle(()=>d.strokes.length?open(reading().map(x=>el('p',x))):say(t.draw));
+$('think').onclick=idle(()=>d.strokes.length?open([el('p',reading())]):say(t.draw));
 /* Telegram Mini App */
 if(location.hash.includes('tgWebApp')){
   const sc=document.createElement('script');sc.src='https://telegram.org/js/telegram-web-app.js';
@@ -174,7 +170,7 @@ if(location.hash.includes('tgWebApp')){
       const S=d.strokes.slice(-30),total=S.reduce((a,s)=>a+s.p.length,0);
       let budget=220,out;
       do{const step=Math.max(1,Math.ceil(total/budget));
-        out=JSON.stringify({s:S.map(s=>s.p.filter((q,i)=>i%step==0||i==s.p.length-1).map(q=>[q[0],q[1]])),r:reading().join('\n\n')});
+        out=JSON.stringify({s:S.map(s=>s.p.filter((q,i)=>i%step==0||i==s.p.length-1).map(q=>[q[0],q[1]])),r:reading()});
         budget-=20}while(new Blob([out]).size>4096&&budget>0);
       new Blob([out]).size>4096?say('Слишком много штрихов, начните новый лист'):W.sendData(out);
     });
@@ -183,10 +179,15 @@ if(location.hash.includes('tgWebApp')){
 }
 const dl=window.claude?.use?window.claude.use('downloads'):Promise.resolve(null);
 let saver=null;dl.then(x=>saver=x).catch(()=>{});
-$('png').onclick=idle(()=>{
+function pngBlob(callback){
   if(!d.strokes.length)return say(t.draw);
   const c=el('canvas');c.width=c.height=2048;paint(c.getContext('2d'),2048,d);
   c.toBlob(async blob=>{
+    callback(blob,c);
+  });
+}
+$('png').onclick=idle(()=>{
+  pngBlob(async (blob,c)=>{
     const name='enso-'+Date.now()+'.png';
     try{
       if(saver)return void await saver.save({filename:name,data:blob});
@@ -197,9 +198,18 @@ $('png').onclick=idle(()=>{
       const img=el('img');img.src=c.toDataURL();img.style.width='100%';open([img])}}
   });
 });
+$('share').onclick=idle(()=>{
+  pngBlob(async blob=>{
+    const file=new File([blob],'enso.png',{type:'image/png'});
+    if(navigator.share&&navigator.canShare?.({files:[file]})){
+      try{return await navigator.share({files:[file],title:'Моё энсо'})}catch(e){if(e.name==='AbortError')return}
+    }
+    const a=el('a');a.href=URL.createObjectURL(blob);a.download='enso.png';a.click();
+  });
+});
 function words(){
   t=T[lang];document.documentElement.lang=lang;
-  for(const k of['new','play','think','save','gal','close'])$(k).textContent=t[k];
+  for(const k of['new','play','think','save','gal','share','close'])$(k).textContent=t[k];
   $('lang').textContent=lang=='ru'?'EN':'RU';
   for(const k of['brush','paper']){const v=$(k).value||(k=='paper'?d.paper:0);$(k).replaceChildren(...t[k].map((n,i)=>new Option(n,i)));$(k).value=v}
 }

@@ -24,10 +24,10 @@ AI_MODEL = os.getenv("OPENROUTER_MODEL",
                      os.getenv("ANTHROPIC_MODEL", "anthropic/claude-sonnet-4.5"))
 OFFSET_FILE = os.getenv("OFFSET_FILE", ".telegram-offset")
 MASTER = ("Ты дзенский собеседник в духе школы Кван Ум, Сюнрю Судзуки и Д. Т. Судзуки. "
-    "Говори по-русски, коротко, живо и прямо, можно грубоватые словечки, без унижения. "
-    "Не выдумывай цитат. На рисунке энсо толкуй характер жеста, пустоту и разрыв образами, без замеров, "
-    "и закончи одним коаном или простым делом. Если человеку по-настоящему плохо или есть риск "
-    "для жизни, брось игру, говори бережно и направь к людям и экстренной помощи.")
+    "Ответ дай по-русски ровно одной короткой фразой — без списков, вступлений, абзацев и длинных объяснений. "
+    "Фраза должна гармонично завершить толкование, можно живо и прямо, грубоватые словечки допустимы, унижений нет. "
+    "Не выдумывай цитат. На рисунке энсо назови характер жеста или разрыва образом. "
+    "Если человеку по-настоящему плохо или есть риск для жизни, эту строку заменяй бережным направлением к близким и экстренной помощи.")
 KOANS = ["Только не знаю. А ты чего знаешь?", "Ты поел? Вымой миску.",
     "Кто сейчас спрашивает? Ну?", "КАЦ! Что было за секунду до вопроса?", "Положи это. Вот прямо сейчас."]
 
@@ -40,7 +40,7 @@ def api(method, files=None, **data):
     return payload
 
 def ai(uid, content):
-    if not KEY or (OWNER and str(uid) != OWNER):
+    if not KEY:
         return None
     headers = {
         "Authorization": "Bearer " + KEY,
@@ -72,7 +72,14 @@ def ai(uid, content):
     choices = r.json().get("choices", [])
     if not choices:
         return None
-    return (choices[0].get("message", {}).get("content") or "").strip() or None
+    text = " ".join((choices[0].get("message", {}).get("content") or "").split())
+    if not text:
+        return None
+    for separator in ("\n", ". ", "! ", "? "):
+        if separator in text:
+            text = text.split(separator, 1)[0].strip(" .!?\n")
+            break
+    return text[:160].strip(" ,;:") or None
 
 def render(strokes):
     k = 2

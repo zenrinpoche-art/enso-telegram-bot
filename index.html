@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<title>ENSO</title>
+<meta name="claude:search" content="ENSO: a calm canvas for drawing Japanese zen circles with a sumi ink brush. Draw, replay the gesture, read neutral observations, keep works in a local gallery and save PNG. Works with touch and mouse.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);--bg:#e9e4da;--fg:#24211d;--card:#fbf8f1}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141416;--fg:#e8e3d8;--card:#222226;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#141416;--fg:#e8e3d8;--card:#222226;color-scheme:dark}
+*{box-sizing:inherit}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:15px -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;overflow:hidden}
+nav{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;padding:8px}
+button,select{font:inherit;color:var(--fg);background:var(--card);border:0;border-radius:12px;padding:10px 13px;min-height:42px}
+button:disabled{opacity:.35}
+#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px}
+#c{touch-action:none;border-radius:6px;box-shadow:0 4px 24px #0003}
+input[type=range]{width:110px}
+dialog{background:var(--card);color:var(--fg);border:0;border-radius:18px;padding:18px;width:min(92vw,560px);max-height:80%}
+dialog::backdrop{background:#0008}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin:12px 0}
+#grid canvas{width:100%;border-radius:8px;display:block}
+#grid button{padding:4px 10px;background:none;width:100%}
+#msg{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);text-align:center;padding:8px;pointer-events:none}
+</style></head><body>
+<nav>
+<button id="new"></button><button id="undo">↶</button><button id="redo">↷</button>
+<button id="play"></button><button id="think"></button><button id="save"></button><button id="gal"></button><button id="png">⤓ На устройство</button><button id="lang"></button>
+</nav>
+<div id="stage"><canvas id="c"></canvas></div>
+<nav><select id="brush"></select><select id="paper"></select><input id="size" type="range" min="20" max="110" value="60"></nav>
+<div id="msg" role="status"></div>
+<dialog id="dlg"><div id="body"></div><button id="close"></button></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const T={ru:{new:'Новый',play:'▶ Повтор',think:'Толкование',save:'Сохранить',gal:'Работы',close:'Закрыть',saved:'Сохранено',fail:'Не удалось сохранить: нет места или память браузера закрыта',empty:'Работ пока нет',del:'Удалить',sure:'Точно удалить?',draw:'Сначала нарисуйте круг',brush:['Тушь','Сухая кисть','Тонкая'],paper:['Васи','Белая','Ночь'],
+closed:'Круг почти замкнулся.',open:'Круг остался открытым.',arc:'Линия осталась дугой.',time:s=>`Движение длилось ${s} с.`,pause:n=>`Остановок по пути: ${n}.`,steady:'Скорость была ровной.',varied:'Скорость заметно менялась.',ask:'Что вы замечали, пока вели линию?'},
+en:{new:'New',play:'▶ Replay',think:'Reflect',save:'Save',gal:'Works',close:'Close',saved:'Saved',fail:'Could not save: browser storage is full or blocked',empty:'No works yet',del:'Delete',sure:'Really delete?',draw:'Draw a circle first',brush:['Sumi ink','Dry brush','Fine'],paper:['Washi','White','Night'],
+closed:'The circle nearly closed.',open:'The circle stayed open.',arc:'The line stayed an arc.',time:s=>`The movement lasted ${s} s.`,pause:n=>`Pauses on the way: ${n}.`,steady:'Your speed was steady.',varied:'Your speed changed noticeably.',ask:'What did you notice while drawing?'}};
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch{say(t.fail);return false}};
+let lang=load('enso.lang',(navigator.language||'').startsWith('ru')?'ru':'en'),t=T[lang];
+let d=load('enso.draft',null)||{id:null,paper:0,strokes:[]};
+let past=[],future=[],cur=null,pid=null,anim=0,timer;
+const cv=$('c'),cx=cv.getContext('2d');
+const say=m=>{$('msg').textContent=m;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',2500)};
+const hash=n=>{const x=Math.sin(n*127.1)*43758.5453;return x-Math.floor(x)};
+const dist=(a,b)=>Math.hypot(b[0]-a[0],b[1]-a[1]);
+const length=p=>p.reduce((s,q,i)=>i?s+dist(p[i-1],q):0,0);
+
+/* Мазок: широкое начало, тонкий конец. Лист всегда 1000×1000. */
+function stroke(g,s,night,upto=Infinity,live=false){
+  const p=s.p,total=live?Math.max(2400,length(p)):length(p)||1;
+  g.strokeStyle=g.fillStyle=night?'#ece7db':'#1c1a18';g.lineCap='round';
+  const n=[26,18,1][s.b],base=s.b==2?s.w*.3:s.w;
+  if(p[0][2]<=upto){g.beginPath();g.arc(p[0][0],p[0][1],base*(s.b==1?.25:.55),0,7);g.fill()}
+  let len=0,w=base*1.1;
+  for(let i=1;i<p.length&&p[i][2]<=upto;i++){
+    const a=p[i-1],b=p[i],l=dist(a,b);if(!l)continue;
+    len+=l;const k=Math.min(1,len/total),v=l/Math.max(8,b[2]-a[2]);
+    const goal=base*(1.2-k*k)*Math.max(.6,1.15-v*.2);
+    w+=(goal-w)*Math.min(1,l/25);
+    const nx=-(b[1]-a[1])/l,ny=(b[0]-a[0])/l;
+    for(let j=0;j<n;j++){
+      const o=n>1?j/(n-1)-.5:0,h=hash(j+s.seed);
+      if(n>1&&k>(s.b==1?.05:.5)&&hash(j*31+s.seed+Math.floor(len/60))<(s.b==1?.3:(k-.5)*.8))continue;
+      g.lineWidth=n>1?Math.max(1,w*(s.b==1?.05:.11)*(.6+h)):w;
+      g.globalAlpha=n>1?.55+.45*h:1;
+      g.beginPath();g.moveTo(a[0]+nx*o*w,a[1]+ny*o*w);g.lineTo(b[0]+nx*o*w,b[1]+ny*o*w);g.stroke();
+    }
+    g.globalAlpha=1;
+  }
+}
+function paint(g,px,work,upto=Infinity){
+  g.setTransform(px/1000,0,0,px/1000,0,0);
+  g.fillStyle=['#f3ecdc','#ffffff','#17181d'][work.paper];g.fillRect(0,0,1000,1000);
+  if(work.paper==0){g.fillStyle='#8a755018';for(let i=0;i<700;i++)g.fillRect(hash(i)*1000,hash(i+999)*1000,2+hash(i+7)*9,1.5)}
+  let start=0;
+  for(const s of work.strokes){
+    stroke(g,s,work.paper==2,upto-start);
+    start+=s.p[s.p.length-1][2];if(start>upto)break;
+  }
+}
+function render(){
+  paint(cx,cv.width,d);if(cur)stroke(cx,cur,d.paper==2,Infinity,true);
+  $('undo').disabled=!past.length;$('redo').disabled=!future.length;
+}
+function fit(){
+  const r=$('stage').getBoundingClientRect(),s=Math.max(100,Math.min(r.width,r.height)-12);
+  cv.style.width=cv.style.height=s+'px';cv.width=cv.height=Math.round(s*Math.min(devicePixelRatio,2));render();
+}
+function commit(strokes){past.push(d.strokes);if(past.length>100)past.shift();future=[];d.strokes=strokes;persist()}
+function persist(){store('enso.draft',d);render()}
+function stop(){cancelAnimationFrame(anim);anim=0}
+
+const point=e=>{const r=cv.getBoundingClientRect();return[Math.round((e.clientX-r.left)/r.width*1000),Math.round((e.clientY-r.top)/r.height*1000),Math.round(e.timeStamp-cur.t0)]};
+cv.onpointerdown=e=>{
+  if(pid!==null||e.button)return;stop();pid=e.pointerId;
+  try{cv.setPointerCapture(pid)}catch{}
+  cur={b:+$('brush').value,w:+$('size').value,seed:Math.floor(Math.random()*1e4),t0:e.timeStamp,p:[]};
+  cur.p.push(point(e));render();
+};
+cv.onpointermove=e=>{
+  if(e.pointerId!==pid)return;
+  const q=point(e);if(dist(cur.p[cur.p.length-1],q)<4)return;
+  cur.p.push(q);render();
+};
+cv.onpointerup=cv.onpointercancel=e=>{
+  if(e.pointerId!==pid)return;
+  const q=point(e);cur.p.push(q);
+  const s=cur;delete s.t0;cur=null;pid=null;commit([...d.strokes,s]);
+};
+const idle=f=>()=>{if(pid!==null)return;stop();f()};
+$('undo').onclick=idle(()=>{if(past.length){future.push(d.strokes);d.strokes=past.pop();persist()}});
+$('redo').onclick=idle(()=>{if(future.length){past.push(d.strokes);d.strokes=future.pop();persist()}});
+$('new').onclick=idle(()=>{if(d.strokes.length)commit([]);d.id=null;persist()});
+$('play').onclick=idle(()=>{
+  const total=d.strokes.reduce((a,s)=>a+s.p[s.p.length-1][2],0),t0=performance.now();
+  const step=now=>{const e=now-t0;paint(cx,cv.width,d,e);anim=e<total?requestAnimationFrame(step):0};
+  anim=requestAnimationFrame(step);
+});
+$('save').onclick=idle(()=>{
+  if(!d.strokes.length)return say(t.draw);
+  const all=load('enso.works',[]),id=d.id||Date.now();
+  const work={id,paper:d.paper,strokes:d.strokes};
+  if(store('enso.works',[work,...all.filter(w=>w.id!==id)])){d.id=id;persist();say(t.saved)}
+});
+function open(nodes){$('body').replaceChildren(...nodes);$('dlg').showModal()}
+const el=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e};
+function gallery(){
+  const all=load('enso.works',[]),grid=el('div');grid.id='grid';
+  for(const w of all){
+    const box=el('div'),c=el('canvas'),del=el('button',t.del);c.width=c.height=300;paint(c.getContext('2d'),300,w);
+    c.onclick=()=>{stop();d=structuredClone(w);past=[];future=[];$('paper').value=d.paper;persist();$('dlg').close()};
+    del.onclick=()=>{if(del.textContent!==t.sure)return del.textContent=t.sure;
+      if(store('enso.works',all.filter(x=>x.id!==w.id))){if(d.id===w.id){d.id=null;persist()}$('dlg').close();gallery()}};
+    box.append(c,del);grid.append(box);
+  }
+  open([all.length?grid:el('p',t.empty)]);
+}
+$('gal').onclick=idle(gallery);
+/* Толкование: не замеры, а что круг говорит */
+function reading(){
+  const S=d.strokes,all=S.flatMap(s=>s.p),xs=all.map(q=>q[0]),ys=all.map(q=>q[1]);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys),size=Math.max(x1-x0,y1-y0);
+  const p=S.reduce((a,b)=>length(b.p)>length(a.p)?b:a).p,A=p[0],B=p[p.length-1];
+  const gap=dist(A,B)/(Math.hypot(x1-x0,y1-y0)||1),sec=p[p.length-1][2]/1000;
+  const pick=a=>a[Math.floor(hash(S[0].seed+a[0].length)*a.length)];
+  const out=[];
+  if(gap<.1)out.push('Замкнул наглухо. Всё схвачено, всё под контролем, муха не пролетит. А выдыхать куда будешь?');
+  else if(gap<.45){
+    const dx=(A[0]+B[0])/2-(x0+x1)/2,dy=(A[1]+B[1])/2-(y0+y1)/2;
+    const side=Math.abs(dx)>Math.abs(dy)?(dx>0?'r':'l'):(dy>0?'b':'t');
+    out.push('Дверь оставлена открытой. '+{t:'Сверху: голова ещё проветривается, и слава богу.',b:'Снизу: дно у ведра выбито, носить в нём больше нечего.',l:'Слева: что-то из вчерашнего ты так и не дожевал. Выплюнь.',r:'Справа: тебя уже тянет в следующий момент. Куда разогнался?'}[side]);
+  }else out.push('Это не круг. И отлично, блин: никто не обязан быть круглым. Дуга честнее натянутой улыбки.');
+  if(sec<1.2)out.push('Рука рванула раньше, чем ум успел нагадить комментариями. Вот это КАЦ!');
+  else if(sec>5)out.push('Ты вылизывал каждый сантиметр. Кому сдаём работу? Начальника тут нет.');
+  else out.push('Шёл без спешки и без залипания. Просто рисовал, когда рисовал.');
+  if(S.length>1)out.push('Подходов несколько: первый круг не понравился «тебе». Найди этого критика и покажи мне его. Ну? Где он, хрен такой?');
+  if(size<400)out.push('Круг жмётся, будто просит прощения за занятое место. Места до чёрта, бери.');
+  else if(size>780)out.push('Размахнулся на весь лист. Щедро. Только не влюбись в свой размах.');
+  out.push(pick(['Кван Ум: что это? Если лезет умный ответ, это уже мимо. Только не знаю. Иди прямо.','В духе Сюнрю Судзуки: ум начинающего не знает, как «надо». Следующий круг рисуй так, будто кисть видишь впервые.','В духе Д. Т. Судзуки: пока ты смотришь на свой круг со стороны, вас двое. Дзен начинается, когда некому смотреть.']));
+  out.push(pick(['Коан на дорогу: кто это нарисовал?','Задание: вымой одну чашку. Только чашку.','Положи всё это. Что осталось?','Ты уже поел? Тогда вымой миску.']));
+  return out;
+}
+$('think').onclick=idle(()=>d.strokes.length?open(reading().map(x=>el('p',x))):say(t.draw));
+/* Telegram Mini App */
+if(location.hash.includes('tgWebApp')){
+  const sc=document.createElement('script');sc.src='https://telegram.org/js/telegram-web-app.js';
+  sc.onload=()=>{const W=Telegram.WebApp;W.ready();W.expand();W.disableVerticalSwipes?.();
+    const b=el('button','В чат ➤');$('think').after(b);
+    b.onclick=idle(()=>{
+      if(!d.strokes.length)return say(t.draw);
+      const S=d.strokes.slice(-30),total=S.reduce((a,s)=>a+s.p.length,0);
+      let budget=220,out;
+      do{const step=Math.max(1,Math.ceil(total/budget));
+        out=JSON.stringify({s:S.map(s=>s.p.filter((q,i)=>i%step==0||i==s.p.length-1).map(q=>[q[0],q[1]])),r:reading().join('\n\n')});
+        budget-=20}while(new Blob([out]).size>4096&&budget>0);
+      new Blob([out]).size>4096?say('Слишком много штрихов, начните новый лист'):W.sendData(out);
+    });
+  };
+  document.head.append(sc);
+}
+const dl=window.claude?.use?window.claude.use('downloads'):Promise.resolve(null);
+let saver=null;dl.then(x=>saver=x).catch(()=>{});
+$('png').onclick=idle(()=>{
+  if(!d.strokes.length)return say(t.draw);
+  const c=el('canvas');c.width=c.height=2048;paint(c.getContext('2d'),2048,d);
+  c.toBlob(async blob=>{
+    const name='enso-'+Date.now()+'.png';
+    try{
+      if(saver)return void await saver.save({filename:name,data:blob});
+      const file=new File([blob],name,{type:'image/png'});
+      if(navigator.canShare?.({files:[file]}))return await navigator.share({files:[file]});
+      const a=el('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();
+    }catch(e){if(e.name!=='AbortError'){
+      const img=el('img');img.src=c.toDataURL();img.style.width='100%';open([img])}}
+  });
+});
+function words(){
+  t=T[lang];document.documentElement.lang=lang;
+  for(const k of['new','play','think','save','gal','close'])$(k).textContent=t[k];
+  $('lang').textContent=lang=='ru'?'EN':'RU';
+  for(const k of['brush','paper']){const v=$(k).value||(k=='paper'?d.paper:0);$(k).replaceChildren(...t[k].map((n,i)=>new Option(n,i)));$(k).value=v}
+}
+$('lang').onclick=()=>{lang=lang=='ru'?'en':'ru';store('enso.lang',lang);words();fit()};
+$('paper').onchange=()=>{d.paper=+$('paper').value;persist()};
+$('close').onclick=()=>$('dlg').close();
+addEventListener('keydown',e=>{
+  if(!(e.metaKey||e.ctrlKey)||$('dlg').open)return;
+  const k=e.code;
+  if(k=='KeyZ'){e.preventDefault();$(e.shiftKey?'redo':'undo').click()}
+  if(k=='KeyS'){e.preventDefault();$('save').click()}
+});
+words();say(['Только не знаю.','Ум начинающего. Рисуй.','Хорош думать. Веди линию.'][Date.now()%3]);new ResizeObserver(fit).observe($('stage'));
+</script></body></html>

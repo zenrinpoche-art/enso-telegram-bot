@@ -1,0 +1,142 @@
+import os
+import io
+import json
+import time
+import base64
+import random
+import logging
+import requests
+from PIL import Image, ImageDraw
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
+                    format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("enso-bot")
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+if not BOT_TOKEN:
+    raise SystemExit("BOT_TOKEN is required")
+
+TG = "https://api.telegram.org/bot" + BOT_TOKEN
+APP = os.getenv("WEBAPP_URL")            # https-адрес index.html
+KEY = os.getenv("ANTHROPIC_API_KEY")     # необязательно
+OWNER = os.getenv("OWNER_ID")            # если задан, ИИ только для него
+AI_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")
+OFFSET_FILE = os.getenv("OFFSET_FILE", ".telegram-offset")
+MASTER = ("Ты дзенский собеседник в духе школы Кван Ум, Сюнрю Судзуки и Д. Т. Судзуки. "
+    "Говори по-русски, коротко, живо и прямо, можно грубоватые словечки, без унижения. "
+    "Не выдумывай цитат. На рисунке энсо толкуй характер жеста, пустоту и разрыв образами, без замеров, "
+    "и закончи одним коаном или простым делом. Если человеку по-настоящему плохо или есть риск "
+    "для жизни, брось игру, говори бережно и направь к людям и экстренной помощи.")
+KOANS = ["Только не знаю. А ты чего знаешь?", "Ты поел? Вымой миску.",
+    "Кто сейчас спрашивает? Ну?", "КАЦ! Что было за секунду до вопроса?", "Положи это. Вот прямо сейчас."]
+
+def api(method, files=None, **data):
+    response = requests.post(f"{TG}/{method}", data=data, files=files, timeout=70)
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(payload.get("description", "Telegram API error"))
+    return payload
+
+def ai(uid, content):
+    if not KEY or (OWNER and str(uid) != OWNER):
+        return None
+    r = requests.post("https://api.anthropic.com/v1/messages", timeout=60,
+        headers={"x-api-key": KEY, "anthropic-version": "2023-06-01"},
+        json={"model": AI_MODEL, "max_tokens": 2000, "system": MASTER,
+              "messages": [{"role": "user", "content": content}]})
+    if not r.ok:
+        print("AI error", r.status_code); return None
+    return "".join(b.get("text", "") for b in r.json()["content"]).strip() or None
+
+def render(strokes):
+    k = 2
+    img = Image.new("RGB", (1000 * k, 1000 * k), "#f3ecdc")
+    g = ImageDraw.Draw(img)
+    for p in strokes[:30]:
+        seg = [((a[0]-b[0])**2 + (a[1]-b[1])**2) ** .5 for a, b in zip(p, p[1:])]
+        total, done = sum(seg) or 1, 0
+        for a, b, l in zip(p, p[1:], seg):
+            n = max(1, int(l / 2))
+            for i in range(n + 1):
+                t = i / n
+                q = min(1, (done + l * t) / total)
+                rad = 34 * (1.15 - q * q)
+                x, y = a[0] + (b[0]-a[0]) * t, a[1] + (b[1]-a[1]) * t
+                g.ellipse([(x-rad)*k, (y-rad)*k, (x+rad)*k, (y+rad)*k], fill="#1c1a18")
+            done += l
+    out = io.BytesIO()
+    img.resize((1600, 1600), Image.LANCZOS).save(out, "PNG")
+    return out.getvalue()
+
+def picture(data, kind="image/png"):
+    return [{"type": "image", "source": {"type": "base64", "media_type": kind,
+             "data": base64.b64encode(data).decode()}},
+            {"type": "text", "text": "Вот мой энсо. Истолкуй."}]
+
+def handle(m):
+    chat, uid = m["chat"]["id"], m["from"]["id"]
+    say = lambda text, **kw: api("sendMessage", chat_id=chat, text=text[:4000], **kw)
+    if "web_app_data" in m:
+        d = json.loads(m["web_app_data"]["data"])
+        png = render(d["s"])
+        api("sendDocument", chat_id=chat, files={"document": ("enso.png", png)},
+            caption="Твой энсо. Сохраняй на устройство.")
+        say(ai(uid, picture(png)) or d["r"])
+    elif "photo" in m:
+        info = api("getFile", file_id=m["photo"][-1]["file_id"])["result"]
+        url = TG.replace("/bot", "/file/bot") + "/" + info["file_path"]
+        data = requests.get(url, timeout=60).content
+        say(ai(uid, picture(data, "image/jpeg")) or
+            "Без ключа ИИ я картинку не вижу, врать не буду. Но вот тебе: " + random.choice(KOANS))
+    elif m.get("text", "").startswith("/start"):
+        kb = {"keyboard": [[{"text": "◯ Рисовать", "web_app": {"url": APP}}]], "resize_keyboard": True} if APP else None
+        say("Садись. Нарисуй круг или пришли фото своего. Или просто спрашивай.",
+            **({"reply_markup": json.dumps(kb)} if kb else {}))
+    elif "text" in m:
+        say(ai(uid, m["text"]) or random.choice(KOANS))
+
+def load_offset():
+    try:
+        with open(OFFSET_FILE, "r", encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (FileNotFoundError, ValueError):
+        return 0
+
+
+def save_offset(offset):
+    temporary = OFFSET_FILE + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
+        f.write(str(offset))
+    os.replace(temporary, OFFSET_FILE)
+
+
+def main():
+    me = api("getMe").get("result", {})
+    log.info("Bot started: @%s", me.get("username", "unknown"))
+    if APP and not APP.startswith("https://"):
+        log.warning("WEBAPP_URL should use HTTPS for Telegram Mini Apps")
+
+    offset = load_offset()
+    while True:
+        try:
+            updates = api("getUpdates", offset=offset, timeout=50).get("result", [])
+            for update in updates:
+                offset = update["update_id"] + 1
+                save_offset(offset)
+                if "message" in update:
+                    try:
+                        handle(update["message"])
+                    except Exception:
+                        log.exception("Failed to handle update %s", update["update_id"])
+            time.sleep(0.5)
+        except requests.RequestException as e:
+            log.error("Telegram/network error: %s", type(e).__name__)
+            time.sleep(5)
+        except Exception:
+            log.exception("Unexpected bot loop error")
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

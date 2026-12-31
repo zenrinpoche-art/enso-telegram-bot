@@ -41,7 +41,7 @@ closed:'The circle nearly closed.',open:'The circle stayed open.',arc:'The line 
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch{say(t.fail);return false}};
 let lang=load('enso.lang',(navigator.language||'').startsWith('ru')?'ru':'en'),t=T[lang];
-let d=load('enso.draft',null)||{id:null,paper:0,strokes:[]};
+let d=load('enso.draft',null)||{id:null,paper:0,strokes:[],caption:''};
 let past=[],future=[],cur=null,pid=null,anim=0,timer;
 const cv=$('c'),cx=cv.getContext('2d');
 const say=m=>{$('msg').textContent=m;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',2500)};
@@ -81,6 +81,21 @@ function paint(g,px,work,upto=Infinity){
     stroke(g,s,work.paper==2,upto-start);
     start+=s.p[s.p.length-1][2];if(start>upto)break;
   }
+  if(work.caption){
+    g.save();
+    g.fillStyle=work.paper==2?'#ece7db':'#1c1a18';
+    g.textAlign='center';g.textBaseline='alphabetic';
+    g.font='34px Georgia, serif';
+    const words=work.caption.split(/\s+/),lines=[];let line='';
+    for(const word of words){
+      const next=line?line+' '+word:word;
+      if(g.measureText(next).width>820&&line){lines.push(line);line=word}else line=next;
+    }
+    if(line)lines.push(line);
+    const startY=920-(lines.length-1)*46;
+    lines.forEach((text,i)=>g.fillText(text,500,startY+i*46));
+    g.restore();
+  }
 }
 function render(){
   paint(cx,cv.width,d);if(cur)stroke(cx,cur,d.paper==2,Infinity,true);
@@ -114,7 +129,7 @@ cv.onpointerup=cv.onpointercancel=e=>{
 const idle=f=>()=>{if(pid!==null)return;stop();f()};
 $('undo').onclick=idle(()=>{if(past.length){future.push(d.strokes);d.strokes=past.pop();persist()}});
 $('redo').onclick=idle(()=>{if(future.length){past.push(d.strokes);d.strokes=future.pop();persist()}});
-$('new').onclick=idle(()=>{if(d.strokes.length)commit([]);d.id=null;persist()});
+$('new').onclick=idle(()=>{if(d.strokes.length)commit([]);d.id=null;d.caption='';persist()});
 $('play').onclick=idle(()=>{
   const total=d.strokes.reduce((a,s)=>a+s.p[s.p.length-1][2],0),t0=performance.now();
   const step=now=>{const e=now-t0;paint(cx,cv.width,d,e);anim=e<total?requestAnimationFrame(step):0};
@@ -123,7 +138,7 @@ $('play').onclick=idle(()=>{
 $('save').onclick=idle(()=>{
   if(!d.strokes.length)return say(t.draw);
   const all=load('enso.works',[]),id=d.id||Date.now();
-  const work={id,paper:d.paper,strokes:d.strokes};
+  const work={id,paper:d.paper,strokes:d.strokes,caption:d.caption||''};
   if(store('enso.works',[work,...all.filter(w=>w.id!==id)])){d.id=id;persist();say(t.saved)}
 });
 function open(nodes){$('body').replaceChildren(...nodes);$('dlg').showModal()}
@@ -132,7 +147,7 @@ function gallery(){
   const all=load('enso.works',[]),grid=el('div');grid.id='grid';
   for(const w of all){
     const box=el('div'),c=el('canvas'),del=el('button',t.del);c.width=c.height=300;paint(c.getContext('2d'),300,w);
-    c.onclick=()=>{stop();d=structuredClone(w);past=[];future=[];$('paper').value=d.paper;persist();$('dlg').close()};
+    c.onclick=()=>{stop();d=structuredClone(w);d.caption=d.caption||'';past=[];future=[];$('paper').value=d.paper;persist();$('dlg').close()};
     del.onclick=()=>{if(del.textContent!==t.sure)return del.textContent=t.sure;
       if(store('enso.works',all.filter(x=>x.id!==w.id))){if(d.id===w.id){d.id=null;persist()}$('dlg').close();gallery()}};
     box.append(c,del);grid.append(box);
@@ -146,20 +161,34 @@ function reading(){
   const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys),size=Math.max(x1-x0,y1-y0);
   const p=S.reduce((a,b)=>length(b.p)>length(a.p)?b:a).p,A=p[0],B=p[p.length-1];
   const gap=dist(A,B)/(Math.hypot(x1-x0,y1-y0)||1),sec=p[p.length-1][2]/1000;
-  if(gap<.1)return 'Замкнул наглухо — всё схвачено, но попробуй выдохнуть.';
+  const rnd=(list,extra=0)=>list[Math.floor((hash(Date.now()+S[0].seed+extra)*list.length))%list.length];
+  if(gap<.1)return rnd([
+    'Замкнул наглухо — всё схвачено, но попробуй выдохнуть.',
+    'Круг сомкнулся: держать мир не обязательно.',
+    'Замыкание держит тепло; где же открытая ладонь?',
+    'Граница стала плотной — дай себе ещё немного неба.'
+  ]);
   if(gap<.45){
     const dx=(A[0]+B[0])/2-(x0+x1)/2,dy=(A[1]+B[1])/2-(y0+y1)/2;
     const side=Math.abs(dx)>Math.abs(dy)?(dx>0?'r':'l'):(dy>0?'b':'t');
-    return {t:'Дверь наверху: дай голове проветриться.',b:'Дверь снизу: отпусти тяжесть, которую нёс зря.',l:'Разрыв слева: вчерашнее уже не требует твоего ответа.',r:'Разрыв справа: следующий момент уже ждёт тебя.'}[side];
+    return rnd({
+      t:['Дверь наверху: дай голове проветриться.','Открытая верхняя граница: мысли могут выйти и не вернуться.','Разрыв над кругом — небо ещё доступно.'],
+      b:['Дверь снизу: отпусти тяжесть, которую нёс зря.','Низ остаётся открытым: поставь чашу ровно и отпусти.','Разрыв у земли — что было тяжёлым, уже отпускает тебя.'],
+      l:['Разрыв слева: вчерашнее уже не требует твоего ответа.','Линия разомкнулась назад — прошлое отпустило хватку.','Слева осталось свободное место для старого небрежно.'],
+      r:['Разрыв справа: следующий момент уже ждёт тебя.','Правая граница открыта — шагни, не объясняясь.','Линия ушла вперёд: пора не решать, а идти.']
+    }[side]);
   }
-  if(sec<1.2)return 'Рука сказала это раньше, чем успел заговорить ум.';
-  if(sec>5)return 'Ты вылизывал линию — кому теперь сдавать работу без начальника?';
-  if(S.length>1)return 'Несколько кругов — критик нашёлся; спроси его, почему он молчит.';
-  if(size<400)return 'Кругу тесно: места на листе впрямь до чёрта.';
-  if(size>780)return 'Размах щедрый — не влюбись только в собственную ширину.';
-  return 'Круг остался дугой, и это честнее натянутой улыбки.';
+  if(sec<1.2)return rnd(['Рука сказала раньше, чем успел заговорить ум.','Короткий жест уже всё увидел.','Линия рванула вперёд, минуя советчик.']);
+  if(sec>5)return rnd(['Ты вылизывал линию — кому сдавать работу без начальника?','Долгое ведение стало вниманием, а не контролем.','Кисть шла медленно: лишнее отпадало по дороге.']);
+  if(S.length>1)return rnd(['Несколько кругов — критик нашёлся; спроси его, почему молчит.','Повтор стал другим рисунком — иного повода не надо.','Круги легли один за другим: каждый отвергал прежний.']);
+  if(size<400)return rnd(['Кругу тесно: места на листе впрямь до чёрта.','Малый круг бережёт дыхание.','Линия заняла мало места — попробуй не сжиматься.']);
+  if(size>780)return rnd(['Размах щедрый — не влюбись в собственную ширину.','Круг занял лист: теперь дай ему место под дыхание.','Широкий жест не просит разрешения.']);
+  return rnd(['Круг остался дугой — честнее натянутой улыбки.','Линия не замкнулась: пустота вошла в форму.','Дуга держит путь, а не результат.','Не круг, а открытый жест — оставь его таким.']);
 }
-$('think').onclick=idle(()=>d.strokes.length?open([el('p',reading())]):say(t.draw));
+$('think').onclick=idle(()=>{
+  if(!d.strokes.length)return say(t.draw);
+  d.caption=reading();persist();say(t.saved);
+});
 /* Telegram Mini App */
 if(location.hash.includes('tgWebApp')){
   const sc=document.createElement('script');sc.src='https://telegram.org/js/telegram-web-app.js';

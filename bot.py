@@ -5,8 +5,9 @@ import time
 import base64
 import random
 import logging
+import textwrap
 import requests
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(message)s")
@@ -24,7 +25,8 @@ AI_MODEL = os.getenv("OPENROUTER_MODEL",
                      os.getenv("ANTHROPIC_MODEL", "anthropic/claude-sonnet-4.5"))
 OFFSET_FILE = os.getenv("OFFSET_FILE", ".telegram-offset")
 MASTER = ("Ты дзенский собеседник в духе школы Кван Ум, Сюнрю Судзуки и Д. Т. Судзуки. "
-    "Ответ дай по-русски ровно одной короткой фразой — без списков, вступлений, абзацев и длинных объяснений. "
+    "Ответ дай по-русски ровно одной новой короткой фразой — без списков, вступлений, абзацев и длинных объяснений. "
+    "Не повторяй предыдущие шаблоны и не начинай с «это»; опирайся на конкретную форму, разрыв и энергию данного рисунка. "
     "Фраза должна гармонично завершить толкование, можно живо и прямо, грубоватые словечки допустимы, унижений нет. "
     "Не выдумывай цитат. На рисунке энсо назови характер жеста или разрыва образом. "
     "Если человеку по-настоящему плохо или есть риск для жизни, эту строку заменяй бережным направлением к близким и экстренной помощи.")
@@ -66,7 +68,8 @@ def ai(uid, content):
         ]
     r = requests.post("https://openrouter.ai/api/v1/chat/completions", timeout=60,
         headers=headers,
-        json={"model": AI_MODEL, "max_tokens": 2000, "messages": messages})
+        json={"model": AI_MODEL, "max_tokens": 80, "temperature": 0.95,
+              "seed": int(time.time()) ^ uid, "messages": messages})
     if not r.ok:
         print("AI error", r.status_code); return None
     choices = r.json().get("choices", [])
@@ -106,15 +109,39 @@ def picture(data, kind="image/png"):
              "data": base64.b64encode(data).decode()}},
             {"type": "text", "text": "Вот мой энсо. Истолкуй."}]
 
+def add_caption(png, caption):
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    font = None
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Times New Roman.ttf", 64)
+    except Exception:
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", 64)
+        except Exception:
+            font = ImageFont.load_default()
+    lines = textwrap.wrap(caption, width=42)[:3]
+    line_height = 82
+    y = image.height - (line_height * len(lines)) - 90
+    for line in lines:
+        box = draw.textbbox((0, 0), line, font=font)
+        x = (image.width - (box[2] - box[0])) // 2
+        draw.text((x, y), line, fill="#1c1a18", font=font)
+        y += line_height
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
 def handle(m):
     chat, uid = m["chat"]["id"], m["from"]["id"]
     say = lambda text, **kw: api("sendMessage", chat_id=chat, text=text[:4000], **kw)
     if "web_app_data" in m:
         d = json.loads(m["web_app_data"]["data"])
         png = render(d["s"])
+        phrase = ai(uid, picture(png)) or d["r"]
+        png = add_caption(png, phrase)
         api("sendDocument", chat_id=chat, files={"document": ("enso.png", png)},
-            caption="Твой энсо. Сохраняй на устройство.")
-        say(ai(uid, picture(png)) or d["r"])
+            caption="Твой энсо с толкованием.")
     elif "photo" in m:
         info = api("getFile", file_id=m["photo"][-1]["file_id"])["result"]
         url = TG.replace("/bot", "/file/bot") + "/" + info["file_path"]

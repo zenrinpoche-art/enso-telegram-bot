@@ -4,6 +4,8 @@
 
 ## Публикация Mini App
 
+Текущий публикационный адрес: https://zenrinpoche-art.github.io/enso-telegram-bot/
+
 1. Создайте Telegram-бота через `@BotFather` командой `/newbot`.
 2. Разместите `index.html` на HTTPS-хостинге. Для GitHub Pages достаточно включить Pages
    для ветки `main` и каталога `/ (root)`.

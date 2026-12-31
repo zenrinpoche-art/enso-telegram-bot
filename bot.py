@@ -18,9 +18,10 @@ if not BOT_TOKEN:
 
 TG = "https://api.telegram.org/bot" + BOT_TOKEN
 APP = os.getenv("WEBAPP_URL")            # https-адрес index.html
-KEY = os.getenv("ANTHROPIC_API_KEY")     # необязательно
+KEY = os.getenv("OPENROUTER_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
 OWNER = os.getenv("OWNER_ID")            # если задан, ИИ только для него
-AI_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")
+AI_MODEL = os.getenv("OPENROUTER_MODEL",
+                     os.getenv("ANTHROPIC_MODEL", "anthropic/claude-sonnet-4.5"))
 OFFSET_FILE = os.getenv("OFFSET_FILE", ".telegram-offset")
 MASTER = ("Ты дзенский собеседник в духе школы Кван Ум, Сюнрю Судзуки и Д. Т. Судзуки. "
     "Говори по-русски, коротко, живо и прямо, можно грубоватые словечки, без унижения. "
@@ -41,13 +42,37 @@ def api(method, files=None, **data):
 def ai(uid, content):
     if not KEY or (OWNER and str(uid) != OWNER):
         return None
-    r = requests.post("https://api.anthropic.com/v1/messages", timeout=60,
-        headers={"x-api-key": KEY, "anthropic-version": "2023-06-01"},
-        json={"model": AI_MODEL, "max_tokens": 2000, "system": MASTER,
-              "messages": [{"role": "user", "content": content}]})
+    headers = {
+        "Authorization": "Bearer " + KEY,
+        "HTTP-Referer": APP or "",
+        "X-Title": "ENSO Telegram Bot",
+    }
+    if isinstance(content, str):
+        messages = [
+            {"role": "system", "content": MASTER},
+            {"role": "user", "content": content},
+        ]
+    else:
+        image = content[0]
+        messages = [
+            {"role": "system", "content": MASTER},
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {
+                    "url": "data:" + image["source"]["media_type"] + ";base64," +
+                           image["source"]["data"]
+                }},
+                {"type": "text", "text": content[1]["text"]},
+            ]},
+        ]
+    r = requests.post("https://openrouter.ai/api/v1/chat/completions", timeout=60,
+        headers=headers,
+        json={"model": AI_MODEL, "max_tokens": 2000, "messages": messages})
     if not r.ok:
         print("AI error", r.status_code); return None
-    return "".join(b.get("text", "") for b in r.json()["content"]).strip() or None
+    choices = r.json().get("choices", [])
+    if not choices:
+        return None
+    return (choices[0].get("message", {}).get("content") or "").strip() or None
 
 def render(strokes):
     k = 2

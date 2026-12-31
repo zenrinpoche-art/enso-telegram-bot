@@ -19,8 +19,8 @@ python3 -m venv .venv
 pip install -r requirements.txt
 export BOT_TOKEN="токен-бота"
 export WEBAPP_URL="https://ваш-домен/index.html"
-export ANTHROPIC_API_KEY="ключ" # необязательно
-export ANTHROPIC_MODEL="claude-sonnet-4-5"
+export OPENROUTER_API_KEY="ключ" # необязательно
+export OPENROUTER_MODEL="anthropic/claude-sonnet-4.5"
 export OWNER_ID="ваш-Telegram-ID" # необязательная защита платного ИИ
 python bot.py
 ```
@@ -32,7 +32,7 @@ docker build -t enso-bot .
 docker run --restart unless-stopped \
   -e BOT_TOKEN="$BOT_TOKEN" \
   -e WEBAPP_URL="$WEBAPP_URL" \
-  -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
+  -e OPENROUTER_API_KEY="$OPENROUTER_API_KEY" \
   -e OWNER_ID="$OWNER_ID" \
   enso-bot
 ```

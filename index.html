@@ -161,7 +161,11 @@ function reading(){
   const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys),size=Math.max(x1-x0,y1-y0);
   const p=S.reduce((a,b)=>length(b.p)>length(a.p)?b:a).p,A=p[0],B=p[p.length-1];
   const gap=dist(A,B)/(Math.hypot(x1-x0,y1-y0)||1),sec=p[p.length-1][2]/1000;
-  const rnd=(list,extra=0)=>list[Math.floor((hash(Date.now()+S[0].seed+extra)*list.length))%list.length];
+  const rnd=list=>{
+    const n=new Uint32Array(1);
+    crypto.getRandomValues(n);
+    return list[n[0]%list.length];
+  };
   if(gap<.1)return rnd([
     'Замкнул наглухо — всё схвачено, но попробуй выдохнуть.',
     'Круг сомкнулся: держать мир не обязательно.',

@@ -24,11 +24,18 @@ OWNER = os.getenv("OWNER_ID")            # если задан, ИИ тольк�
 AI_MODEL = os.getenv("OPENROUTER_MODEL",
                      os.getenv("ANTHROPIC_MODEL", "anthropic/claude-sonnet-4.5"))
 OFFSET_FILE = os.getenv("OFFSET_FILE", ".telegram-offset")
+CONVERSATIONS = {}
+MAX_HISTORY = 12
 MASTER = ("Ты дзенский собеседник в духе школы Кван Ум, Сюнрю Судзуки и Д. Т. Судзуки. "
-    "Ответ дай по-русски ровно одной новой короткой фразой — без списков, вступлений, абзацев и длинных объяснений. "
-    "Не повторяй предыдущие шаблоны и не начинай с «это»; опирайся на конкретную форму, разрыв и энергию данного рисунка. "
-    "Фраза должна гармонично завершить толкование, можно живо и прямо, грубоватые словечки допустимы, унижений нет. "
-    "Не выдумывай цитат. На рисунке энсо назови характер жеста или разрыва образом. "
+    "Веди живой дзен-разговор по-русски: отвечай коротко и содержательно, запоминай ход беседы и развивай тему, "
+    "можно грубоватые словечки, но без унижения и выдуманных цитат. "
+    "Не будь назойливым советчиком. Если человеку по-настоящему плохо или есть риск "
+    "для жизни, не продолжай игру и бережно направь к близким и экстренной помощи.")
+PICTURE_MASTER = ("Ты дзенский собеседник в духе школы Кван Ум, Сюнрю Судзуки и Д. Т. Судзуки. "
+    "Ответ дай по-русски одной новой короткой фразой для подписи к рисунку. "
+    "Не повторяй шаблоны, опирайся на конкретную форму, разрыв и энергию данного энсо. "
+    "Фраза должна быть живой и прямой, грубоватые словечки допустимы, унижений нет. "
+    "Не выдумывай цитат. "
     "Если человеку по-настоящему плохо или есть риск для жизни, эту строку заменяй бережным направлением к близким и экстренной помощи.")
 KOANS = ["Только не знаю. А ты чего знаешь?", "Ты поел? Вымой миску.",
     "Кто сейчас спрашивает? Ну?", "КАЦ! Что было за секунду до вопроса?", "Положи это. Вот прямо сейчас."]
@@ -50,14 +57,14 @@ def ai(uid, content):
         "X-Title": "ENSO Telegram Bot",
     }
     if isinstance(content, str):
-        messages = [
-            {"role": "system", "content": MASTER},
-            {"role": "user", "content": content},
-        ]
+        history = CONVERSATIONS.setdefault(uid, [])
+        history.append({"role": "user", "content": content})
+        history[:] = history[-MAX_HISTORY:]
+        messages = [{"role": "system", "content": MASTER}] + history
     else:
         image = content[0]
         messages = [
-            {"role": "system", "content": MASTER},
+            {"role": "system", "content": PICTURE_MASTER},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {
                     "url": "data:" + image["source"]["media_type"] + ";base64," +
@@ -82,7 +89,11 @@ def ai(uid, content):
         if separator in text:
             text = text.split(separator, 1)[0].strip(" .!?\n")
             break
-    return text[:160].strip(" ,;:") or None
+    text = text[:160].strip(" ,;:")
+    if isinstance(content, str) and text:
+        CONVERSATIONS.setdefault(uid, []).append({"role": "assistant", "content": text})
+        CONVERSATIONS[uid][:] = CONVERSATIONS[uid][-MAX_HISTORY:]
+    return text or None
 
 def render(strokes):
     k = 2
@@ -150,9 +161,13 @@ def handle(m):
             "Без ключа ИИ я картинку не вижу, врать не буду. Но вот тебе: " + random.choice(KOANS))
     elif m.get("text", "").startswith("/start"):
         kb = {"keyboard": [[{"text": "◯ Рисовать", "web_app": {"url": APP}}]], "resize_keyboard": True} if APP else None
-        say("Садись. Нарисуй круг или пришли фото своего. Или просто спрашивай.",
+        say("Садись. Нарисуй круг, пришли фото или просто говори обо всём. Я отвечаю и помню ход беседы; /clear — начать заново.",
             **({"reply_markup": json.dumps(kb)} if kb else {}))
     elif "text" in m:
+        if m["text"].strip() in ("/clear", "/reset"):
+            CONVERSATIONS.pop(uid, None)
+            say("Начинаем заново. Только не знаю.")
+            return
         say(ai(uid, m["text"]) or random.choice(KOANS))
 
 def load_offset():

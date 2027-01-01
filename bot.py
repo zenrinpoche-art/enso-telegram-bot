@@ -6,6 +6,8 @@ import base64
 import random
 import logging
 import textwrap
+import sqlite3
+from datetime import datetime, timedelta, timezone
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
@@ -20,10 +22,15 @@ if not BOT_TOKEN:
 TG = "https://api.telegram.org/bot" + BOT_TOKEN
 APP = os.getenv("WEBAPP_URL")            # https-адрес index.html
 KEY = os.getenv("OPENROUTER_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
-OWNER = os.getenv("OWNER_ID")            # если задан, ИИ только для него
+ADMIN_IDS = {
+    int(value.strip())
+    for value in os.getenv("ADMIN_IDS", os.getenv("OWNER_ID", "")).split(",")
+    if value.strip()
+}
 AI_MODEL = os.getenv("OPENROUTER_MODEL",
                      os.getenv("ANTHROPIC_MODEL", "anthropic/claude-sonnet-4.5"))
 OFFSET_FILE = os.getenv("OFFSET_FILE", ".telegram-offset")
+DB_PATH = os.getenv("DB_PATH", ".enso-bot.sqlite3")
 CONVERSATIONS = {}
 MAX_HISTORY = 24
 MASTER = ("Ты дзенский собеседник в духе школы Кван Ум, Сюнрю Судзуки и Д. Т. Судзуки. "
@@ -47,6 +54,101 @@ PICTURE_MASTER = ("Ты дзенский собеседник в духе шко
     "Если человеку по-настоящему плохо или есть риск для жизни, эту строку заменяй бережным направлением к близким и экстренной помощи.")
 KOANS = ["Только не знаю. А ты чего знаешь?", "Ты поел? Вымой миску.",
     "Кто сейчас спрашивает? Ну?", "КАЦ! Что было за секунду до вопроса?", "Положи это. Вот прямо сейчас."]
+
+
+def db_connect():
+    return sqlite3.connect(DB_PATH)
+
+
+def init_db():
+    with db_connect() as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS usage_hour (
+                hour_utc TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                interactions INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (hour_utc, user_id)
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS complaints (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                chat_id INTEGER NOT NULL,
+                message TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open'
+            )
+        """)
+
+
+def record_interaction(user_id):
+    hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    with db_connect() as db:
+        db.execute("""
+            INSERT INTO usage_hour (hour_utc, user_id, interactions)
+            VALUES (?, ?, 1)
+            ON CONFLICT(hour_utc, user_id)
+            DO UPDATE SET interactions = interactions + 1
+        """, (hour.isoformat(), user_id))
+
+
+def record_complaint(user_id, chat_id, message):
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with db_connect() as db:
+        cursor = db.execute(
+            "INSERT INTO complaints (user_id, chat_id, message, created_at) VALUES (?, ?, ?, ?)",
+            (user_id, chat_id, message[:2000], now))
+        return cursor.lastrowid
+
+
+def admin_summary():
+    now = datetime.now(timezone.utc)
+    day_ago = (now - timedelta(days=1)).isoformat()
+    week_ago = (now - timedelta(days=7)).isoformat()
+    with db_connect() as db:
+        all_interactions, all_users = db.execute(
+            "SELECT COALESCE(SUM(interactions), 0), COUNT(DISTINCT user_id) FROM usage_hour"
+        ).fetchone()
+        day_interactions, day_users = db.execute(
+            "SELECT COALESCE(SUM(interactions), 0), COUNT(DISTINCT user_id) "
+            "FROM usage_hour WHERE hour_utc >= ?", (day_ago,)).fetchone()
+        week_interactions, week_users = db.execute(
+            "SELECT COALESCE(SUM(interactions), 0), COUNT(DISTINCT user_id) "
+            "FROM usage_hour WHERE hour_utc >= ?", (week_ago,)).fetchone()
+        open_complaints = db.execute(
+            "SELECT COUNT(*) FROM complaints WHERE status = 'open'").fetchone()[0]
+    return (
+        "📊 ENSO — обращения (обычные тексты не сохраняются)\n"
+        f"24 часа: {day_interactions} сообщений от {day_users} пользователей\n"
+        f"7 дней: {week_interactions} сообщений от {week_users} пользователей\n"
+        f"Всего: {all_interactions} сообщений от {all_users} пользователей\n"
+        f"Открытых жалоб: {open_complaints}\n\n"
+        "Жалобы: /admin complaints"
+    )
+
+
+def admin_complaints():
+    with db_connect() as db:
+        rows = db.execute(
+            "SELECT id, created_at, user_id, message FROM complaints "
+            "WHERE status = 'open' ORDER BY id DESC LIMIT 10"
+        ).fetchall()
+    if not rows:
+        return "Открытых жалоб нет."
+    return "Открытые жалобы:\n\n" + "\n\n".join(
+        f"#{row[0]} · {row[1][:16]} · user {row[2]}\n{row[3]}"
+        for row in rows
+    )
+
+
+def resolve_complaint(complaint_id):
+    with db_connect() as db:
+        cursor = db.execute(
+            "UPDATE complaints SET status = 'resolved' WHERE id = ? AND status = 'open'",
+            (complaint_id,))
+        return cursor.rowcount > 0
+
 
 def api(method, files=None, **data):
     response = requests.post(f"{TG}/{method}", data=data, files=files, timeout=70)
@@ -156,6 +258,37 @@ def add_caption(png, caption):
 def handle(m):
     chat, uid = m["chat"]["id"], m["from"]["id"]
     say = lambda text, **kw: api("sendMessage", chat_id=chat, text=text[:4000], **kw)
+    record_interaction(uid)
+    text = m.get("text", "")
+    command, _, argument = text.partition(" ")
+    command = command.split("@", 1)[0].lower()
+    if command == "/report":
+        if not argument.strip():
+            say("Напиши, что пошло не так: /report текст жалобы")
+        else:
+            complaint_id = record_complaint(uid, chat, argument.strip())
+            say(f"Жалоба #{complaint_id} передана администратору. Спасибо.")
+        return
+    if command == "/admin":
+        if uid not in ADMIN_IDS or chat != uid:
+            say("Админ-раздел доступен только администратору в личном чате с ботом.")
+        elif argument.strip().lower() == "complaints":
+            say(admin_complaints())
+        else:
+            say(admin_summary())
+        return
+    if command == "/resolve":
+        if uid not in ADMIN_IDS or chat != uid:
+            say("Команда доступна только администратору в личном чате с ботом.")
+        else:
+            try:
+                complaint_id = int(argument.strip())
+            except ValueError:
+                say("Формат: /resolve ID")
+            else:
+                say("Отмечено обработанной." if resolve_complaint(complaint_id)
+                    else "Открытая жалоба с таким ID не найдена.")
+        return
     if "web_app_data" in m:
         d = json.loads(m["web_app_data"]["data"])
         png = render(d["s"])
@@ -169,9 +302,11 @@ def handle(m):
         data = requests.get(url, timeout=60).content
         say(ai(uid, picture(data, "image/jpeg")) or
             "Без ключа ИИ я картинку не вижу, врать не буду. Но вот тебе: " + random.choice(KOANS))
-    elif m.get("text", "").startswith("/start"):
+    elif command == "/start":
         kb = {"keyboard": [[{"text": "◯ Рисовать", "web_app": {"url": APP}}]], "resize_keyboard": True} if APP else None
-        say("Садись. Нарисуй круг, пришли фото или просто говори обо всём. Я отвечаю и помню ход беседы; /clear — начать заново.",
+        say("Садись. Нарисуй круг, пришли фото или просто говори обо всём. "
+            "Я отвечаю и помню ход беседы; /clear — начать заново. "
+            "Если что-то пошло не так — /report текст жалобы.",
             **({"reply_markup": json.dumps(kb)} if kb else {}))
     elif "text" in m:
         if m["text"].strip() in ("/clear", "/reset"):
@@ -196,8 +331,22 @@ def save_offset(offset):
 
 
 def main():
+    init_db()
     me = api("getMe").get("result", {})
     log.info("Bot started: @%s", me.get("username", "unknown"))
+    try:
+        api("setMyCommands", commands=json.dumps([
+            {"command": "start", "description": "Открыть бота"},
+            {"command": "clear", "description": "Начать разговор заново"},
+            {"command": "report", "description": "Пожаловаться на ответ"},
+        ]))
+        for admin_id in ADMIN_IDS:
+            api("setMyCommands", commands=json.dumps([
+                {"command": "admin", "description": "Статистика и жалобы"},
+                {"command": "resolve", "description": "Закрыть жалобу по ID"},
+            ]), scope=json.dumps({"type": "chat", "chat_id": admin_id}))
+    except Exception:
+        log.exception("Failed to configure bot commands")
     if APP and not APP.startswith("https://"):
         log.warning("WEBAPP_URL should use HTTPS for Telegram Mini Apps")
 

@@ -2,3 +2,6 @@
 __pycache__/
 *.pyc
 .telegram-offset
+.enso-bot.sqlite3
+.enso-bot.sqlite3-shm
+.enso-bot.sqlite3-wal
